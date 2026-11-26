@@ -26,5 +26,5 @@ features = [
   "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement",
   "InputEvent", "KeyboardEvent", "Location", "MessageEvent", "MouseEvent", "Navigator", "Node",
   "Performance", "ResizeObserver", "Storage", "TextMetrics", "WebSocket", "WheelEvent",
-  "Window", "FontFaceSet",
+  "Window", "FontFaceSet", "StorageEvent", "BlobPropertyBag", "Url", "HtmlAnchorElement",
 ]

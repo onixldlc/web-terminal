@@ -5,6 +5,7 @@
 
 mod app;
 mod dom;
+mod history;
 mod net;
 mod sshcmd;
 mod store;

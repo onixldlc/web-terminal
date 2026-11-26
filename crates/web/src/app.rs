@@ -14,6 +14,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{Event, HtmlElement, HtmlInputElement, KeyboardEvent, MouseEvent, ResizeObserver};
 
 use crate::dom::{self, by_id, el, Interval, Listener};
+use crate::history::{self, History};
 use crate::net::{Conn, NetEvent};
 use crate::store::{self, Server};
 use crate::term::keys::{self, Action, KeyInput};
@@ -47,7 +48,17 @@ pub enum Msg {
     Frame,
     Blink,
     Resized,
-    SshPreview,
+    /// The SSH field and its history list.
+    SshInput,
+    SshFocus,
+    SshBlur,
+    SshKey(KeyboardEvent),
+    HistPick(usize),
+    HistForget(usize),
+    /// Another window changed the shell history.
+    ShellHistoryChanged,
+    DownloadShellHistory,
+    ClearShellHistory,
     TlsToggled,
     /// Open the node's https page so the browser can accept its certificate.
     TrustCert(String),
@@ -133,6 +144,9 @@ struct Tab {
     /// Bumped on every toast so a stale auto-hide timer does nothing.
     toast_seq: u32,
     retry: Retry,
+    /// The shell history went with `Open`: the node may send commands this
+    /// tab ran, and takes the other tabs' ones.
+    history: bool,
 }
 
 /// Automatic reconnects (for servers with "reconnect automatically").
@@ -193,6 +207,17 @@ impl Tab {
     }
 }
 
+/// The history list under the SSH field.
+struct HistView {
+    /// What it shows, newest first.
+    shown: Vec<String>,
+    /// The highlighted row (arrow keys).
+    sel: Option<usize>,
+}
+
+/// Rows the history list shows at most; typing narrows it down.
+const HIST_SHOWN: usize = 200;
+
 struct Ui {
     home: HtmlElement,
     terms: HtmlElement,
@@ -205,6 +230,7 @@ struct Ui {
     f_token: HtmlInputElement,
     f_ssh: HtmlInputElement,
     f_ssh_preview: HtmlElement,
+    f_ssh_history: HtmlElement,
     f_retry: HtmlInputElement,
     f_tls: HtmlInputElement,
     f_tls_warn: HtmlElement,
@@ -212,6 +238,10 @@ struct Ui {
     f_cancel: HtmlElement,
     form_title: HtmlElement,
     f_error: HtmlElement,
+    sh_count: HtmlElement,
+    sh_actions: HtmlElement,
+    sh_download: HtmlElement,
+    sh_clear: HtmlElement,
 }
 
 pub struct App {
@@ -223,6 +253,14 @@ pub struct App {
     uploads: HashMap<u32, u32>,
     /// The server being edited in the form, if any.
     editing: Option<String>,
+    /// Every ssh line saved in a server entry, newest first.
+    ssh_history: History,
+    /// The history list under the SSH field, while it's open.
+    hist: Option<HistView>,
+    /// Commands shell tabs ran, oldest first: the history every shell tab gets.
+    shell_history: Vec<String>,
+    /// Whether the browser was asked to keep this site's storage.
+    asked_to_keep: bool,
     tabs: Vec<Tab>,
     active: Option<u32>,
     next_id: u32,
@@ -250,6 +288,7 @@ impl App {
             f_token: by_id("f-token"),
             f_ssh: by_id("f-ssh"),
             f_ssh_preview: by_id("f-ssh-preview"),
+            f_ssh_history: by_id("f-ssh-history"),
             f_retry: by_id("f-retry"),
             f_tls: by_id("f-tls"),
             f_tls_warn: by_id("f-tls-warn"),
@@ -257,6 +296,10 @@ impl App {
             f_cancel: by_id("f-cancel"),
             form_title: by_id("form-title"),
             f_error: by_id("f-error"),
+            sh_count: by_id("sh-count"),
+            sh_actions: by_id("sh-actions"),
+            sh_download: by_id("sh-download"),
+            sh_clear: by_id("sh-clear"),
         };
         let win = dom::window();
         let mut ls = Vec::new();
@@ -278,8 +321,34 @@ impl App {
                 _ => dispatch(Msg::Connect(id)),
             }
         }));
-        ls.push(Listener::new::<Event>(&ui.f_ssh, "input", |_| dispatch(Msg::SshPreview)));
+        ls.push(Listener::new::<Event>(&ui.f_ssh, "input", |_| dispatch(Msg::SshInput)));
+        ls.push(Listener::new::<Event>(&ui.f_ssh, "focus", |_| dispatch(Msg::SshFocus)));
+        ls.push(Listener::new::<Event>(&ui.f_ssh, "blur", |_| dispatch(Msg::SshBlur)));
+        ls.push(Listener::new::<KeyboardEvent>(&ui.f_ssh, "keydown", |ev| dispatch(Msg::SshKey(ev))));
+        // Clicking the list leaves the focus in the field.
+        ls.push(Listener::new::<MouseEvent>(&ui.f_ssh_history, "mousedown", |ev| ev.prevent_default()));
+        ls.push(Listener::new::<MouseEvent>(&ui.f_ssh_history, "click", |ev| {
+            let Some(i) = dom::closest(&ev, "[data-hist]")
+                .and_then(|r| r.get_attribute("data-hist"))
+                .and_then(|s| s.parse::<usize>().ok())
+            else {
+                return;
+            };
+            if dom::closest(&ev, "[data-action=forget]").is_some() {
+                dispatch(Msg::HistForget(i));
+            } else {
+                dispatch(Msg::HistPick(i));
+            }
+        }));
         ls.push(Listener::new::<Event>(&ui.f_tls, "change", |_| dispatch(Msg::TlsToggled)));
+        ls.push(Listener::new::<MouseEvent>(&ui.sh_download, "click", |_| dispatch(Msg::DownloadShellHistory)));
+        ls.push(Listener::new::<MouseEvent>(&ui.sh_clear, "click", |_| dispatch(Msg::ClearShellHistory)));
+        ls.push(Listener::new::<web_sys::StorageEvent>(&win, "storage", |ev| {
+            // Only other windows' changes come here; a cleared storage has no key.
+            if ev.key().is_none_or(|k| store::is_shell_history_key(&k)) {
+                dispatch(Msg::ShellHistoryChanged);
+            }
+        }));
         ls.push(Listener::new::<MouseEvent>(&ui.f_cancel, "click", |_| dispatch(Msg::CancelEdit)));
         ls.push(Listener::new::<MouseEvent>(&ui.tabs, "click", |ev| {
             let Some(id) = dom::closest(&ev, "[data-tab]")
@@ -371,13 +440,30 @@ impl App {
         ];
 
         store::migrate();
+        let servers = store::load_servers();
+        let ssh_history = match store::load_ssh_history() {
+            Some(saved) => History::new(saved),
+            // The first start with a history: it begins with the saved servers' lines.
+            None => {
+                let mut h = History::default();
+                for s in &servers {
+                    h.remember(&s.ssh);
+                }
+                store::save_ssh_history(h.entries());
+                h
+            }
+        };
         App {
             ui,
-            servers: store::load_servers(),
+            servers,
             status: HashMap::new(),
             probes: HashMap::new(),
             uploads: HashMap::new(),
             editing: None,
+            ssh_history,
+            hist: None,
+            shell_history: store::load_shell_history(),
+            asked_to_keep: false,
             tabs: Vec::new(),
             active: None,
             next_id: 1,
@@ -418,6 +504,7 @@ impl App {
     fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Init => {
+                self.render_shell_history();
                 self.render_servers();
                 self.show_home();
             }
@@ -443,7 +530,25 @@ impl App {
                 }
                 self.connect(id)
             }
-            Msg::SshPreview => self.ssh_preview(),
+            Msg::SshInput => {
+                self.ssh_preview();
+                self.hist_show();
+            }
+            Msg::SshFocus => {
+                if self.hist.is_none() {
+                    self.hist_show();
+                }
+            }
+            Msg::SshBlur => self.hist_close(),
+            Msg::SshKey(ev) => self.ssh_key(&ev),
+            Msg::HistPick(i) => self.hist_pick(i),
+            Msg::HistForget(i) => self.hist_forget(i),
+            Msg::ShellHistoryChanged => {
+                self.shell_history = store::load_shell_history();
+                self.render_shell_history();
+            }
+            Msg::DownloadShellHistory => self.download_shell_history(),
+            Msg::ClearShellHistory => self.clear_shell_history(),
             Msg::TlsToggled => {
                 dom::set_hidden(&self.ui.f_tls_warn, self.ui.f_tls.checked());
             }
@@ -775,6 +880,9 @@ impl App {
             n => n.to_string(),
         };
         let retry = self.ui.f_retry.checked();
+        if self.ssh_history.remember(&ssh) {
+            self.save_history();
+        }
         match self.editing.take().and_then(|id| self.servers.iter_mut().find(|s| s.id == id)) {
             Some(server) => {
                 server.name = name;
@@ -832,6 +940,7 @@ impl App {
         self.ui.f_submit.set_text_content(Some("Add Server"));
         dom::set_hidden(&self.ui.f_cancel, true);
         self.ssh_preview();
+        self.hist_close();
     }
 
     /// Explains the SSH field as it is typed.
@@ -855,6 +964,178 @@ impl App {
                 let _ = p.append_child(&dom::text("div", "bad", &format!("Can't use this yet: {e}")));
             }
         }
+    }
+
+    // ---- the SSH field's history ---------------------------------------------
+
+    /// Lists the history entries that match what's in the SSH field (all of
+    /// them while it's empty), or closes the list if none do.
+    fn hist_show(&mut self) {
+        let query = self.ui.f_ssh.value();
+        let (shown, total) = self.ssh_history.search(&query, HIST_SHOWN);
+        let list = &self.ui.f_ssh_history;
+        list.set_inner_html("");
+        if shown.is_empty() {
+            self.hist_close();
+            return;
+        }
+        let head = el("div", "hist-head");
+        let count = match (query.trim().is_empty(), self.ssh_history.len()) {
+            (true, 1) => "History · 1 line".to_string(),
+            (true, n) => format!("History · {n} lines"),
+            (false, n) => format!("History · {total} of {n}"),
+        };
+        let _ = head.append_child(&dom::text("span", "", &count));
+        let _ = head.append_child(&dom::text("span", "hist-keys", "↑ ↓ Enter to use · Shift+Del to remove"));
+        let _ = list.append_child(&head);
+        for (i, line) in shown.iter().enumerate() {
+            let row = el("div", "hist-row");
+            let _ = row.set_attribute("data-hist", &i.to_string());
+            let _ = row.set_attribute("id", &format!("hist-{i}"));
+            let _ = row.set_attribute("role", "option");
+            row.set_title(line);
+            let text = el("span", "hist-line");
+            let mut at = 0;
+            for r in history::highlights(line, &query) {
+                let _ = text.append_with_str_1(&line[at..r.start]);
+                let _ = text.append_child(&dom::text("mark", "", &line[r.clone()]));
+                at = r.end;
+            }
+            let _ = text.append_with_str_1(&line[at..]);
+            let _ = row.append_child(&text);
+            let forget = el("button", "hist-forget");
+            let _ = forget.set_attribute("type", "button");
+            let _ = forget.set_attribute("tabindex", "-1");
+            let _ = forget.set_attribute("data-action", "forget");
+            let _ = forget.set_attribute("title", "Remove from history");
+            let _ = forget.set_attribute("aria-label", "Remove from history");
+            forget.set_inner_html(ICON_CLOSE);
+            let _ = row.append_child(&forget);
+            let _ = list.append_child(&row);
+        }
+        if total > shown.len() {
+            let more = format!("{} more; type to narrow it down", total - shown.len());
+            let _ = list.append_child(&dom::text("div", "hist-more", &more));
+        }
+        dom::set_hidden(list, false);
+        let _ = self.ui.f_ssh.set_attribute("aria-expanded", "true");
+        let _ = self.ui.f_ssh.remove_attribute("aria-activedescendant");
+        self.hist = Some(HistView { shown: shown.into_iter().map(String::from).collect(), sel: None });
+    }
+
+    fn hist_close(&mut self) {
+        self.hist = None;
+        self.ui.f_ssh_history.set_inner_html("");
+        dom::set_hidden(&self.ui.f_ssh_history, true);
+        let _ = self.ui.f_ssh.set_attribute("aria-expanded", "false");
+        let _ = self.ui.f_ssh.remove_attribute("aria-activedescendant");
+    }
+
+    /// Highlights row `sel` and scrolls it into view.
+    fn hist_select(&mut self, sel: Option<usize>) {
+        let Some(view) = self.hist.as_mut() else { return };
+        view.sel = sel;
+        let list = &self.ui.f_ssh_history;
+        if let Ok(Some(old)) = list.query_selector(".hist-row.selected") {
+            let _ = old.class_list().remove_1("selected");
+        }
+        let Some(i) = sel else {
+            let _ = self.ui.f_ssh.remove_attribute("aria-activedescendant");
+            return;
+        };
+        let Some(row) = dom::document()
+            .get_element_by_id(&format!("hist-{i}"))
+            .and_then(|r| r.dyn_into::<HtmlElement>().ok())
+        else {
+            return;
+        };
+        let _ = row.class_list().add_1("selected");
+        let _ = self.ui.f_ssh.set_attribute("aria-activedescendant", &row.id());
+        // The header stays at the top of the list, over the rows.
+        let head = list.first_element_child().and_then(|h| h.dyn_into::<HtmlElement>().ok());
+        let head_h = head.map(|h| h.offset_height()).unwrap_or(0);
+        let (top, bottom) = (row.offset_top(), row.offset_top() + row.offset_height());
+        if top - head_h < list.scroll_top() {
+            list.set_scroll_top(top - head_h);
+        } else if bottom > list.scroll_top() + list.client_height() {
+            list.set_scroll_top(bottom - list.client_height());
+        }
+    }
+
+    fn ssh_key(&mut self, ev: &KeyboardEvent) {
+        let key = ev.key();
+        match key.as_str() {
+            "ArrowDown" | "ArrowUp" => {
+                ev.prevent_default();
+                let down = key == "ArrowDown";
+                let Some(view) = &self.hist else {
+                    self.hist_show();
+                    if down && self.hist.is_some() {
+                        self.hist_select(Some(0));
+                    }
+                    return;
+                };
+                let last = view.shown.len() - 1;
+                let sel = match (view.sel, down) {
+                    (None, true) => Some(0),
+                    (None, false) => Some(last),
+                    (Some(i), true) => Some((i + 1).min(last)),
+                    (Some(0), false) => None,
+                    (Some(i), false) => Some(i - 1),
+                };
+                self.hist_select(sel);
+            }
+            "Enter" => {
+                // Without a highlighted row, Enter submits the form as usual.
+                if let Some(i) = self.hist.as_ref().and_then(|v| v.sel) {
+                    ev.prevent_default();
+                    self.hist_pick(i);
+                }
+            }
+            "Escape" if self.hist.is_some() => {
+                ev.prevent_default();
+                self.hist_close();
+            }
+            "Delete" if ev.shift_key() => {
+                if let Some(i) = self.hist.as_ref().and_then(|v| v.sel) {
+                    ev.prevent_default();
+                    self.hist_forget(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts history row `i` in the SSH field.
+    fn hist_pick(&mut self, i: usize) {
+        let Some(line) = self.hist.as_ref().and_then(|v| v.shown.get(i)).cloned() else { return };
+        self.ui.f_ssh.set_value(&line);
+        self.hist_close();
+        self.ssh_preview();
+        let end = line.encode_utf16().count() as u32;
+        let _ = self.ui.f_ssh.set_selection_range(end, end);
+        let _ = self.ui.f_ssh.focus();
+    }
+
+    fn hist_forget(&mut self, i: usize) {
+        let Some(view) = &self.hist else { return };
+        let Some(line) = view.shown.get(i).cloned() else { return };
+        let sel = view.sel;
+        if self.ssh_history.forget(&line) {
+            self.save_history();
+        }
+        let scroll = self.ui.f_ssh_history.scroll_top();
+        self.hist_show();
+        self.ui.f_ssh_history.set_scroll_top(scroll);
+        if let (Some(s), Some(view)) = (sel, &self.hist) {
+            let s = s.min(view.shown.len() - 1);
+            self.hist_select(Some(s));
+        }
+    }
+
+    fn save_history(&mut self) {
+        let kept = store::save_ssh_history(self.ssh_history.entries());
+        self.ssh_history.truncate(kept);
     }
 
     // ---- automatic reconnects ----------------------------------------------
@@ -1002,6 +1283,7 @@ impl App {
             queue: VecDeque::new(),
             batch: (0, 0),
             toast_seq: 0,
+            history: false,
         });
         self.activate(id); // sizes the grid before we ask for a PTY
         self.connect(id);
@@ -1246,6 +1528,7 @@ impl App {
         let tab_id = self.tabs[i].id;
         let is_active = self.active == Some(tab_id);
         let mut retab = false;
+        let mut new_commands = Vec::new();
         let tab = &mut self.tabs[i];
         match ev {
             NetEvent::Open => {
@@ -1259,9 +1542,22 @@ impl App {
                     let (cols, rows) = tab.term.size();
                     if let Some(conn) = &tab.conn {
                         let ssh = tab.server.ssh_cmd().map(|c| c.args);
-                        conn.send(&ClientMsg::Open { cols, rows, ssh });
+                        // A shell tab gets the shell history (an ssh one has the
+                        // remote's own), in pieces a node takes.
+                        tab.history = ssh.is_none();
+                        let mut last_piece = None;
+                        if tab.history {
+                            let mut pieces = history::pieces(&self.shell_history, proto::MAX_MESSAGE / 2);
+                            let last = pieces.pop().unwrap_or_default();
+                            for piece in pieces {
+                                conn.send(&ClientMsg::History { lines: piece.to_vec() });
+                            }
+                            last_piece = Some(last.to_vec());
+                        }
+                        conn.send(&ClientMsg::Open { cols, rows, ssh, history: last_piece });
                     }
                 }
+                Ok(NodeMsg::History { lines }) => new_commands = lines,
                 Ok(NodeMsg::Ready { session, .. }) => {
                     tab.session = Some(session);
                     tab.retry.ready_at = dom::now();
@@ -1348,12 +1644,77 @@ impl App {
                 }
             }
         }
+        if !new_commands.is_empty() {
+            self.add_shell_history(tab_id, new_commands);
+        }
         if retab {
             self.render_tabs();
         }
         if is_active {
             self.request_frame();
         }
+    }
+
+    // ---- the shell history ---------------------------------------------------
+
+    /// Keeps commands a tab ran and hands them to the other shell tabs.
+    fn add_shell_history(&mut self, from: u32, lines: Vec<String>) {
+        // (Other windows' additions came in through the storage event.)
+        history::add_commands(&mut self.shell_history, &lines);
+        store::save_shell_history(&mut self.shell_history);
+        if !self.asked_to_keep {
+            self.asked_to_keep = true;
+            store::ask_to_keep_storage();
+        }
+        let msg = ClientMsg::History { lines };
+        for t in self.tabs.iter().filter(|t| t.id != from && t.history && t.state == TabState::Running) {
+            if let Some(conn) = &t.conn {
+                conn.send(&msg);
+            }
+        }
+        self.render_shell_history();
+    }
+
+    fn render_shell_history(&self) {
+        let n = self.shell_history.len();
+        let count = match n {
+            0 => "no commands yet".to_string(),
+            1 => "1 command".to_string(),
+            n => format!("{} commands", thousands(n)),
+        };
+        self.ui.sh_count.set_text_content(Some(&count));
+        dom::set_hidden(&self.ui.sh_actions, n == 0);
+    }
+
+    /// Saves the shell history as a text file, one command per line.
+    fn download_shell_history(&self) {
+        let mut text = self.shell_history.join("\n");
+        text.push('\n');
+        let parts = js_sys::Array::of1(&JsValue::from_str(&text));
+        let opts = web_sys::BlobPropertyBag::new();
+        opts.set_type("text/plain;charset=utf-8");
+        let Ok(blob) = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts) else { return };
+        let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else { return };
+        let a: web_sys::HtmlAnchorElement = el("a", "").unchecked_into();
+        a.set_href(&url);
+        a.set_download("web-terminal-history.txt");
+        a.click();
+        dom::set_timeout(1000, move || {
+            let _ = web_sys::Url::revoke_object_url(&url);
+        });
+    }
+
+    fn clear_shell_history(&mut self) {
+        let msg = format!(
+            "Forget all {} commands of the shell history in this browser? Open tabs keep theirs until they close.",
+            thousands(self.shell_history.len())
+        );
+        if !dom::window().confirm_with_message(&msg).unwrap_or(false) {
+            return;
+        }
+        store::clear_shell_history();
+        self.shell_history.clear();
+        self.render_shell_history();
     }
 
     fn on_term(&mut self, id: u32, ev: TermEv) {
@@ -1468,6 +1829,19 @@ impl App {
             }
         }
     }
+}
+
+/// 12345 -> "12,345"
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 const ICON_EDIT: &str = r#"<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M11.3 1.3a2.2 2.2 0 0 1 3.1 3.1l-8.6 8.6a1 1 0 0 1-.46.26l-3.5 1a.75.75 0 0 1-.93-.93l1-3.5a1 1 0 0 1 .26-.46zm2 1.06a.7.7 0 0 0-1 0L11 3.7 12.3 5l1.36-1.36a.7.7 0 0 0 0-1zM11.2 6.1 9.9 4.8 3.95 10.75l-.6 2.1 2.1-.6z"/></svg>"#;

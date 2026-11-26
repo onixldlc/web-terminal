@@ -2,11 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use wasm_bindgen::JsCast;
+
 use crate::dom::window;
 use proto::{DEFAULT_PORT, WS_PATH};
 
 const SERVERS_KEY: &str = "web-terminal.servers.v1";
 const FONT_KEY: &str = "web-terminal.font-scale.v1";
+const SSH_HISTORY_KEY: &str = "web-terminal.ssh-history.v1";
+const SHELL_HISTORY_KEY: &str = "web-terminal.shell-history.v1";
 /// Keys from when this was called web-ssh, moved over on first load.
 const OLD_KEYS: [(&str, &str); 2] = [
     ("web-ssh.servers.v1", SERVERS_KEY),
@@ -65,6 +69,74 @@ pub fn load_servers() -> Vec<Server> {
 pub fn save_servers(servers: &[Server]) {
     if let (Some(s), Ok(json)) = (storage(), serde_json::to_string(servers)) {
         let _ = s.set_item(SERVERS_KEY, &json);
+    }
+}
+
+/// The SSH field's history, newest first; None if there's none saved yet.
+pub fn load_ssh_history() -> Option<Vec<String>> {
+    let json = storage()?.get_item(SSH_HISTORY_KEY).ok().flatten()?;
+    serde_json::from_str(&json).ok()
+}
+
+/// Saves the newest entries that fit (all of them, unless the site's storage
+/// is full) and returns how many that was.
+pub fn save_ssh_history(entries: &[String]) -> usize {
+    let Some(s) = storage() else { return entries.len() };
+    let mut n = entries.len();
+    loop {
+        match serde_json::to_string(&entries[..n]) {
+            Ok(json) if s.set_item(SSH_HISTORY_KEY, &json).is_ok() => return n,
+            _ if n == 0 => return 0,
+            _ => n /= 2,
+        }
+    }
+}
+
+/// The commands shell tabs ran, oldest first.
+pub fn load_shell_history() -> Vec<String> {
+    storage()
+        .and_then(|s| s.get_item(SHELL_HISTORY_KEY).ok().flatten())
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+/// Saves the shell history. It has no limit of its own: when the site's
+/// storage (about 5 MB) is full, the oldest tenth goes, until it fits.
+pub fn save_shell_history(list: &mut Vec<String>) {
+    let Some(s) = storage() else { return };
+    loop {
+        match serde_json::to_string(&list) {
+            Ok(json) if s.set_item(SHELL_HISTORY_KEY, &json).is_ok() => return,
+            _ if list.is_empty() => return,
+            _ => {
+                let n = list.len().div_ceil(10);
+                list.drain(..n);
+            }
+        }
+    }
+}
+
+/// Whether a `storage` event is about the shell history.
+pub fn is_shell_history_key(key: &str) -> bool {
+    key == SHELL_HISTORY_KEY
+}
+
+/// Asks the browser not to clear this site's storage when the disk runs low
+/// (which it may do for sites that didn't ask). Browsers may grant it quietly,
+/// ask, or decline.
+pub fn ask_to_keep_storage() {
+    if let Ok(storage) = js_sys::Reflect::get(&window().navigator(), &"storage".into()) {
+        if let Ok(persist) = js_sys::Reflect::get(&storage, &"persist".into()) {
+            if let Ok(f) = persist.dyn_into::<js_sys::Function>() {
+                let _ = f.call0(&storage);
+            }
+        }
+    }
+}
+
+pub fn clear_shell_history() {
+    if let Some(s) = storage() {
+        let _ = s.remove_item(SHELL_HISTORY_KEY);
     }
 }
 

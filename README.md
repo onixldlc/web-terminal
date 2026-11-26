@@ -10,7 +10,12 @@ sends keystrokes. The shells (and `ssh`) run on the nodes.
   256 colours and 24-bit colour are exact.
 * Drag and drop files into the shell's current directory, even through `ssh`.
 * Server entries can carry an `ssh` command line (`-L`, `-R`, `-J`, `-o`...) and
-  reconnect by themselves.
+  reconnect by themselves. Every line saved stays in the SSH field's history
+  (the newest 10,000, after their entries are gone too): focus the field and
+  type any words of it.
+* One shell history for every tab and node, kept in the browser: ↑ and Ctrl+R in
+  a new tab find what you ran last week on another node, and a command run in
+  one tab is there in the others.
 * Saved servers, tokens included, stay in this browser's localStorage. Nothing is
   stored on any server.
 
@@ -56,6 +61,21 @@ The first time, press **Trust Certificate** to accept the node's self-signed
 certificate (browsers can't ask about it for a WebSocket by themselves; Firefox
 remembers it per host and port). **Use TLS** is on by default; plain `ws://`
 needs it off and a node started with `--no-tls`.
+
+**Shell history**: shell tabs (bash on the node) share one history, kept in
+this browser's localStorage: each tab starts with all of it, and a command run in
+one tab turns up in the others after their next prompt. There's no fixed limit:
+it grows until the site's storage (about 5 MB, some 80,000 commands) is full,
+then the oldest tenth goes. Each command is kept once, where it was last run.
+Only what bash puts in its history gets in, never what's typed at a password
+prompt, and not a command that starts with a space. The home page shows how many
+there are, with **Download** (a text file, one command per line) and **Clear**.
+Tabs with an `ssh` command line use the remote shell's own history.
+
+**SSH history**: focusing the SSH field lists the ssh lines used before, newest
+first; typing narrows them down (every word, any order). ↑/↓ and Enter, or a
+click, put one in the field; Shift+Del or the × removes one. It's kept in this
+browser's localStorage (about 5 MB per site; 10,000 lines take one or two).
 
 ### Keys (as in Ptyxis)
 
