@@ -1,0 +1,386 @@
+name: Build and Push
+
+# Runs when VERSION changes on main, or by hand (Actions -> Build and Push ->
+# Run workflow). Produces:
+#   * ghcr.io/<owner>/web-terminal:<version> and :latest, amd64 + arm64: the
+#     frontend plus the small server that serves it over https with its own
+#     self-signed certificate
+#   * release v<version> with the frontend as plain files (web-terminal.zip),
+#     for serving it from any web server instead
+#   * the gh-pages branch: the same files, one commit per release, for GitHub
+#     Pages (Settings -> Pages -> Deploy from a branch -> gh-pages, / (root))
+# The image is smoke tested before anything is published. No secrets needed:
+# everything uses GITHUB_TOKEN.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'VERSION'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override (e.g. v0.2.0 or v0.2.0-r2). Empty = read the VERSION file.'
+        required: false
+        default: ''
+      publish:
+        description: 'Push the image, create the tag and the release. Uncheck to build and smoke test only.'
+        type: boolean
+        default: true
+
+env:
+  REGISTRY: ghcr.io
+  # Lowercase: GHCR rejects capitals.
+  IMAGE_NAME: web-terminal
+  # Where the built frontend is published, for GitHub Pages.
+  PAGES_BRANCH: gh-pages
+  CARGO_TERM_COLOR: always
+  # zig is the C compiler and linker for every target (ring has C parts), and
+  # links fully static musl binaries.
+  CARGO_ZIGBUILD_VERSION: 0.24.1
+  ZIG_VERSION: 0.17.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  determine-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+      owner: ${{ steps.version.outputs.owner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+        run: |
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            VERSION="${INPUT_VERSION}"
+          else
+            VERSION="$(tr -d '[:space:]' < VERSION)"
+          fi
+
+          if [[ -z "${VERSION}" ]]; then
+            echo "::error::VERSION is empty."
+            exit 1
+          fi
+
+          # VERSION carries the v and an optional rebuild revision (v0.1.0-r2).
+          [[ "${VERSION}" == v* ]] || VERSION="v${VERSION}"
+
+          # Git refs and docker tags allow a narrow character set.
+          VERSION="$(printf '%s' "${VERSION}" | tr -c 'A-Za-z0-9._-' '-')"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            PUBLISH="${INPUT_PUBLISH}"
+          else
+            # The only other trigger is a push that changed VERSION.
+            PUBLISH=true
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "publish=${PUBLISH}"
+            # Image names must be lowercase.
+            echo "owner=${GITHUB_REPOSITORY_OWNER,,}"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION} publish=${PUBLISH}"
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo test
+        run: cargo test --locked --workspace
+
+  frontend:
+    name: Build the frontend
+    runs-on: ubuntu-latest
+    needs: [determine-version, test]
+    steps:
+      - uses: actions/checkout@v4
+
+      # The frontend reports what VERSION says, so a version override lands in it too.
+      - name: Stamp the version
+        env:
+          VERSION: ${{ needs.determine-version.outputs.version }}
+        run: printf '%s\n' "${VERSION}" > VERSION
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: wasm-bindgen-cli, at the version Cargo.lock pins
+        run: |
+          want="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          if [[ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen ${want}" ]]; then
+            cargo install wasm-bindgen-cli --version "${want}" --locked --force
+          fi
+
+      - name: Build
+        run: bash build.sh --frontend-only --zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-terminal-frontend
+          path: |
+            dist/
+            out/web-terminal.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  server:
+    name: Build the server ${{ matrix.target.docker }}
+    runs-on: ubuntu-latest
+    needs: [determine-version, test]
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { docker: "amd64", rust: "x86_64-unknown-linux-musl" }
+          - { docker: "arm64", rust: "aarch64-unknown-linux-musl" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stamp the version
+        env:
+          VERSION: ${{ needs.determine-version.outputs.version }}
+        run: printf '%s\n' "${VERSION}" > VERSION
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target.rust }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target.rust }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install cargo-zigbuild
+        run: pip install "cargo-zigbuild==${CARGO_ZIGBUILD_VERSION}" "ziglang==${ZIG_VERSION}"
+
+      - name: Build
+        run: |
+          cargo zigbuild --release --locked -p web-terminal --target ${{ matrix.target.rust }}
+          install -D -m 755 "target/${{ matrix.target.rust }}/release/web-terminal" \
+            "binaries/${{ matrix.target.docker }}/web-terminal"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-terminal-server-${{ matrix.target.docker }}
+          path: binaries/
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    name: Build image
+    runs-on: ubuntu-latest
+    needs: [determine-version, frontend, server]
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ needs.determine-version.outputs.owner }}/web-terminal
+      VERSION: ${{ needs.determine-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the servers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: web-terminal-server-*
+          path: binaries
+          merge-multiple: true
+
+      - name: Download the frontend
+        uses: actions/download-artifact@v4
+        with:
+          name: web-terminal-frontend
+          path: artifacts
+
+      # Takes the place of the Dockerfile's "binaries" stage, so the image is
+      # made from what was built above instead of compiling again.
+      - name: Lay out the binaries
+        run: |
+          chmod 755 binaries/*/web-terminal
+          cp -r artifacts/dist binaries/frontend
+          mkdir -p binaries/data-skel
+          find binaries -maxdepth 2 | sort
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Loaded locally first, so the smoke test runs before anything is pushed.
+      - name: Build amd64 locally
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: web-terminal
+          build-contexts: binaries=binaries
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:ci
+
+      - name: Smoke test the image
+        run: bash scripts/smoke.sh "${IMAGE_NAME}:ci" "${VERSION}"
+
+      - name: Log in to GitHub Container Registry
+        if: needs.determine-version.outputs.publish == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # FROM scratch: nothing runs while building, so arm64 needs no emulation.
+      - name: Build and push
+        if: needs.determine-version.outputs.publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: web-terminal
+          build-contexts: binaries=binaries
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.title=web-terminal
+            org.opencontainers.image.description=A terminal in the browser for node-terminal nodes, served over https
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+
+      - name: Summary
+        env:
+          PUBLISH: ${{ needs.determine-version.outputs.publish }}
+        run: |
+          {
+            echo "**Version:** \`${VERSION}\`"
+            echo "**Published:** ${PUBLISH}"
+            echo "**Image:** \`${IMAGE}:${VERSION}\`, \`${IMAGE}:latest\` (linux/amd64, linux/arm64)"
+            echo "**Run:** \`docker run -d -p 127.0.0.1:8443:8080 -v web-terminal:/data ${IMAGE}:${VERSION}\`, then open https://127.0.0.1:8443/"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pages:
+    name: Publish the frontend branch
+    runs-on: ubuntu-latest
+    needs: [determine-version, image]
+    if: needs.determine-version.outputs.publish == 'true'
+    permissions:
+      # Pushes the branch.
+      contents: write
+    env:
+      VERSION: ${{ needs.determine-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the frontend
+        uses: actions/download-artifact@v4
+        with:
+          name: web-terminal-frontend
+          path: artifacts
+
+      # One commit per release on top of the last one; the branch shares no
+      # history with main. GitHub Pages redeploys when it changes (pushes made
+      # with GITHUB_TOKEN start no workflow runs, so this can't loop).
+      - name: Commit it to the branch
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          bash scripts/publish-branch.sh artifacts/dist "${PAGES_BRANCH}" \
+            "web-terminal ${VERSION}, built from ${GITHUB_SHA::7}"
+
+      - name: Summary
+        run: |
+          {
+            echo "**Branch:** \`${PAGES_BRANCH}\` has the frontend of \`${VERSION}\`"
+            echo "**GitHub Pages:** Settings → Pages → Deploy from a branch → \`${PAGES_BRANCH}\`, \`/ (root)\` (once); then https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Tag and release
+    runs-on: ubuntu-latest
+    needs: [determine-version, image]
+    if: needs.determine-version.outputs.publish == 'true'
+    permissions:
+      # The top-level grant is read-only; only this job writes refs.
+      contents: write
+    env:
+      IMAGE: ghcr.io/${{ needs.determine-version.outputs.owner }}/web-terminal
+      VERSION: ${{ needs.determine-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # By name: docker/build-push-action also uploads *.dockerbuild build
+      # records as artifacts, which must not end up in the release.
+      - name: Download the frontend
+        uses: actions/download-artifact@v4
+        with:
+          name: web-terminal-frontend
+          path: artifacts
+
+      - name: Checksum
+        working-directory: artifacts/out
+        run: sha256sum web-terminal.zip > SHA256SUMS
+
+      # Creates the tag at this commit if it does not exist yet.
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/out/web-terminal.zip
+            artifacts/out/SHA256SUMS
+          body: |
+            web-terminal is a terminal in the browser (Rust compiled to WebAssembly)
+            for shells served by node-terminal.
+
+            The image serves it over https with a self-signed certificate it makes on
+            first start and keeps in /data (published on this machine only here):
+
+            ```sh
+            docker run -d --name web-terminal -p 127.0.0.1:8443:8080 \
+              -v web-terminal:/data ${{ env.IMAGE }}:${{ env.VERSION }}
+            ```
+
+            Then open https://127.0.0.1:8443/ and accept the certificate. For other
+            machines, publish on another address and pass `--tls-name <that address>`
+            after the image name; `--tls-cert`/`--tls-key` use your own certificate.
+
+            `web-terminal.zip` is the same frontend as plain files, for any web server.
+
+      - name: Summary
+        run: |
+          {
+            echo "**Tag:** \`${VERSION}\`"
+            echo "**Assets:** web-terminal.zip and SHA256SUMS"
+            echo "**Image:** \`${IMAGE}:${VERSION}\`, \`:latest\`"
+          } >> "$GITHUB_STEP_SUMMARY"

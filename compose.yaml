@@ -1,0 +1,23 @@
+# web-terminal in a container, reachable from this machine only.
+#
+#   docker compose up -d --build       (or: podman compose up -d --build)
+#   docker compose logs                the certificate fingerprint
+#
+# Then open https://127.0.0.1:8443/ and accept its (self-signed) certificate.
+#
+# To reach it from other machines, change the 127.0.0.1 below and add the address
+# people use with --tls-name. To use the released image instead of building,
+# replace the image: line with ghcr.io/<owner>/web-terminal and drop --build.
+
+services:
+  web-terminal:
+    build: .
+    image: web-terminal
+    ports:
+      - "127.0.0.1:8443:8080"
+    volumes:
+      - web-terminal-data:/data
+    restart: unless-stopped
+
+volumes:
+  web-terminal-data:

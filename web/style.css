@@ -1,0 +1,440 @@
+/* Dark libadwaita look, as Ptyxis uses it: the window takes the terminal's
+   background, a flat header bar holds the tabs. */
+
+:root {
+  color-scheme: dark;
+  --term-bg: #1e1e1e;
+  --window: #242424;
+  --headerbar: #2a2a2a;
+  --headerbar-shade: rgba(0, 0, 0, 0.36);
+  --fg: #ffffff;
+  --dim: rgba(255, 255, 255, 0.55);
+  --card: #303030;
+  --sep: rgba(0, 0, 0, 0.36);
+  --btn: rgba(255, 255, 255, 0.1);
+  --btn-hover: rgba(255, 255, 255, 0.15);
+  --btn-active: rgba(255, 255, 255, 0.3);
+  --flat-hover: rgba(255, 255, 255, 0.07);
+  --accent: #3584e4;
+  --accent-hover: #4990e7;
+  --accent-fg: #78aeed;
+  --success: #33d17a;
+  --warning: #f6d32d;
+  --error: #ed333b;
+  --error-fg: #ff7b63;
+  --ui-font: "Adwaita Sans", Cantarell, Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Adwaita Mono", "Source Code Pro", "DejaVu Sans Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--term-bg);
+  color: var(--fg);
+  font: 15px/1.45 var(--ui-font);
+  -webkit-font-smoothing: antialiased;
+}
+.hidden { display: none !important; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid rgba(53, 132, 228, 0.6); outline-offset: 1px; }
+code, kbd { font-family: var(--mono); font-size: 0.9em; }
+kbd {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--btn);
+  box-shadow: inset 0 -1px rgba(0, 0, 0, 0.4);
+}
+
+/* ---- header bar ---------------------------------------------------- */
+
+.headerbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 47px;
+  padding: 0 6px;
+  background: var(--headerbar);
+  box-shadow: inset 0 -1px var(--headerbar-shade);
+  user-select: none;
+}
+.hb-btn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+.hb-btn:hover { background: var(--flat-hover); }
+.hb-btn:active { background: var(--btn-active); }
+.hb-btn.active { background: var(--btn); }
+
+.tabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+  flex: 1 1 0;
+  min-width: 110px;
+  max-width: 300px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 6px;
+  color: var(--dim);
+  cursor: default;
+  transition: background 0.12s;
+}
+.tab:hover { background: var(--flat-hover); color: var(--fg); }
+.tab.active { background: var(--btn); color: var(--fg); }
+.tab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+.tab.dead .tab-title { opacity: 0.6; }
+.tab-indicator, .tab-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+}
+.tab-indicator::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.tab.bell .tab-indicator::before { background: var(--accent-fg); }
+.tab.dead .tab-indicator::before { background: var(--error-fg); }
+.tab.connecting .tab-indicator::before { background: var(--warning); animation: pulse 0.8s ease-in-out infinite alternate; }
+.tab-close {
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  opacity: 0;
+  cursor: pointer;
+}
+.tab:hover .tab-close, .tab.active .tab-close { opacity: 0.75; }
+.tab-close:hover { opacity: 1; background: var(--btn-hover); }
+
+/* ---- terminals ------------------------------------------------------ */
+
+main { flex: 1; min-height: 0; position: relative; }
+.terms { position: absolute; inset: 0; }
+.term-view {
+  position: absolute;
+  inset: 0;
+  padding: 6px 8px;
+  background: var(--term-bg);
+  overflow: hidden;
+}
+.term-canvas { display: block; width: 100%; height: 100%; cursor: text; }
+.term-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 1em;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  z-index: -1;
+}
+.term-scrollbar {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  right: 2px;
+  width: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s;
+}
+.term-scrollbar.visible { opacity: 1; }
+.term-scrollbar .thumb {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.45);
+}
+
+/* Like AdwBanner: a strip across the top of the terminal. */
+.term-banner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  background: rgba(53, 132, 228, 0.32);
+  backdrop-filter: blur(6px);
+  font-family: var(--ui-font);
+  text-align: center;
+}
+.term-banner.busy { background: rgba(48, 48, 48, 0.92); }
+.term-banner.error { background: rgba(192, 28, 40, 0.38); }
+.term-banner .msg { max-width: 60ch; }
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: var(--fg);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+/* Drop zone for uploads, over the whole terminal. */
+.term-drop {
+  position: absolute;
+  inset: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  border: 2px dashed rgba(120, 174, 237, 0.85);
+  border-radius: 12px;
+  background: rgba(30, 30, 30, 0.82);
+  font-family: var(--ui-font);
+  text-align: center;
+}
+.drop-box { pointer-events: none; max-width: 46ch; padding: 0 16px; color: var(--accent-fg); }
+.drop-title { margin-top: 8px; font-size: 20px; font-weight: 800; color: var(--fg); }
+.drop-sub { margin-top: 4px; color: var(--dim); }
+
+/* Like AdwToast: upload progress and results. */
+.term-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 2;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  min-width: min(340px, calc(100% - 32px));
+  max-width: calc(100% - 32px);
+  min-height: 48px;
+  padding: 6px 6px 6px 18px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #3a3a3a;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3), 0 4px 12px rgba(0, 0, 0, 0.4);
+  font: 14px/1.4 var(--ui-font);
+}
+.term-toast .msg { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.term-toast .toast-btn {
+  flex: none;
+  height: 34px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--btn);
+  font-weight: 700;
+  cursor: pointer;
+}
+.term-toast .toast-btn:hover { background: var(--btn-hover); }
+.term-toast .bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+.term-toast.done .msg::before { content: "✓ "; color: var(--success); font-weight: 700; }
+.term-toast.error { background: #5a2a2d; }
+
+/* ---- server list (home) --------------------------------------------- */
+
+.home {
+  position: absolute;
+  inset: 0;
+  z-index: 1; /* above #terms, which always fills main so it can be measured */
+  overflow-y: auto;
+  background: var(--window);
+}
+.home-inner { max-width: 640px; margin: 0 auto; padding: 48px 18px 64px; }
+h1 { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -0.01em; }
+h2 { margin: 32px 0 10px; font-size: 15px; font-weight: 700; }
+.lead { margin: 6px 0 22px; color: var(--dim); }
+.hint { margin: 18px 4px 0; color: var(--dim); font-size: 13px; }
+.hint.keys { line-height: 2; }
+
+.boxed-list {
+  background: var(--card);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 1px 3px 1px rgba(0, 0, 0, 0.1), 0 2px 6px 2px rgba(0, 0, 0, 0.05);
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 8px 10px 8px 16px;
+}
+.row + .row, .row-entry + .row-entry, .form-foot { border-top: 1px solid var(--sep); }
+.row.server { cursor: pointer; transition: background 0.12s; }
+.row.server:hover { background: rgba(255, 255, 255, 0.04); }
+.row.empty { display: block; padding: 18px 16px; text-align: center; }
+.row-text { flex: 1; min-width: 0; }
+.row .title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.row .subtitle {
+  color: var(--dim);
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.status-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #5e5c64; }
+.status-dot.online { background: var(--success); box-shadow: 0 0 0 3px rgba(51, 209, 122, 0.18); }
+.status-dot.offline { background: #77767b; }
+.status-dot.auth { background: var(--error); }
+.status-dot.checking { background: var(--warning); animation: pulse 0.8s ease-in-out infinite alternate; }
+
+.pill {
+  flex: none;
+  height: 34px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--btn);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pill:hover { background: var(--btn-hover); }
+.pill:active { background: var(--btn-active); }
+.pill.suggested { background: var(--accent); color: #fff; }
+.pill.suggested:hover { background: var(--accent-hover); }
+.icon-btn {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--flat-hover); color: var(--error-fg); }
+
+/* Entry rows, after AdwEntryRow. */
+.row-entry {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 58px;
+  padding: 6px 16px;
+  cursor: text;
+}
+.row-entry span { font-size: 12px; color: var(--dim); }
+.row-entry input {
+  all: unset;
+  font: inherit;
+  color: var(--fg);
+  padding: 1px 0;
+}
+.row-entry input::placeholder { color: rgba(255, 255, 255, 0.3); }
+.row-entry:focus-within { box-shadow: inset 0 0 0 2px rgba(53, 132, 228, 0.5); }
+.row-entry:focus-within span { color: var(--accent-fg); }
+.form-foot { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 16px; }
+.row-entry span code { font-size: 11px; }
+
+/* What the SSH field will do, as it is typed. */
+.ssh-preview {
+  padding: 8px 16px 10px;
+  border-top: 1px solid var(--sep);
+  background: rgba(0, 0, 0, 0.12);
+  color: var(--dim);
+  font-size: 13px;
+}
+.ssh-preview div + div { margin-top: 2px; }
+.ssh-preview .warn { color: var(--warning); }
+.ssh-preview .bad { color: var(--error-fg); }
+
+/* After AdwSwitchRow. */
+.row-switch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--sep);
+  cursor: pointer;
+}
+.row-switch .row-text { display: flex; flex-direction: column; }
+.row-switch .subtitle { color: var(--dim); font-size: 13px; }
+.switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 48px;
+  height: 26px;
+  margin: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.15);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: transform 0.15s;
+}
+.switch:checked { background: var(--accent); }
+.switch:checked::after { transform: translateX(22px); }
+.icon-btn.edit:hover { color: var(--fg); }
+.pill.trust { height: 30px; padding: 0 12px; font-size: 13px; }
+.term-banner.retry .msg { font-variant-numeric: tabular-nums; }
+.form-foot .error { flex: 1; color: var(--error-fg); font-size: 13px; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes pulse { from { opacity: 0.35; } to { opacity: 1; } }
+
+@media (max-width: 520px) {
+  .tab { min-width: 90px; }
+  .home-inner { padding-top: 28px; }
+}

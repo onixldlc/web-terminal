@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#242424">
+  <title>web-terminal</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="headerbar">
+    <button id="home-btn" class="hb-btn" title="Servers" aria-label="Servers">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M3 1.5h10A1.5 1.5 0 0 1 14.5 3v3A1.5 1.5 0 0 1 13 7.5H3A1.5 1.5 0 0 1 1.5 6V3A1.5 1.5 0 0 1 3 1.5zm0 1.5v3h10V3zm0 5.5h10A1.5 1.5 0 0 1 14.5 10v3a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 13v-3A1.5 1.5 0 0 1 3 8.5zm0 1.5v3h10v-3zm1 .75h1.5v1.5H4zM4 3.75h1.5v1.5H4z"/></svg>
+    </button>
+    <nav id="tabs" class="tabs" role="tablist" aria-label="Terminal tabs"></nav>
+    <button id="new-tab-btn" class="hb-btn" title="New Tab" aria-label="New tab">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 2a1 1 0 0 1 1 1v4h4a1 1 0 1 1 0 2H9v4a1 1 0 1 1-2 0V9H3a1 1 0 0 1 0-2h4V3a1 1 0 0 1 1-1z"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <section id="home" class="home">
+      <div class="home-inner">
+        <h1>Servers</h1>
+        <p class="lead">Pick a node to open a terminal on it. Everything you run, <code>ssh</code> included, runs on the node; this page only shows its screen.</p>
+
+        <div id="server-list" class="boxed-list" aria-live="polite"></div>
+
+        <h2 id="form-title">Add Server</h2>
+        <form id="add-form" class="boxed-list form" autocomplete="off">
+          <label class="row-entry">
+            <span>Name</span>
+            <input id="f-name" placeholder="Office server" spellcheck="false">
+          </label>
+          <label class="row-entry">
+            <span>Address</span>
+            <input id="f-url" placeholder="office.lan:7022" spellcheck="false" autocapitalize="off">
+          </label>
+          <label class="row-entry">
+            <span>Token</span>
+            <input id="f-token" type="password" placeholder="printed by node-terminal on first start" autocomplete="off">
+          </label>
+          <label class="row-entry">
+            <span>SSH (optional: the node runs <code>ssh</code> with these arguments instead of a shell)</span>
+            <input id="f-ssh" placeholder="-o ServerAliveInterval=15 -L 8080:localhost:80 me@office2" spellcheck="false" autocapitalize="off">
+          </label>
+          <div id="f-ssh-preview" class="ssh-preview hidden" aria-live="polite"></div>
+          <label class="row-switch">
+            <span class="row-text">
+              <span class="title">Use TLS</span>
+              <span class="subtitle">Encrypt the connection (wss://). Nodes have it on by default.</span>
+            </span>
+            <input id="f-tls" type="checkbox" class="switch" checked>
+          </label>
+          <div id="f-tls-warn" class="ssh-preview hidden"><div class="warn">⚠ Without TLS the token and everything you type, passwords included, cross the network in clear text. Only for nodes started with --no-tls.</div></div>
+          <label class="row-switch">
+            <span class="row-text">
+              <span class="title">Reconnect Automatically</span>
+              <span class="subtitle">When the connection drops or ssh loses the host, try again with backoff</span>
+            </span>
+            <input id="f-retry" type="checkbox" class="switch">
+          </label>
+          <div class="form-foot">
+            <span id="f-error" class="error" role="alert"></span>
+            <button type="button" id="f-cancel" class="pill hidden">Cancel</button>
+            <button type="submit" id="f-submit" class="pill suggested">Add Server</button>
+          </div>
+        </form>
+
+        <p class="hint">
+          Start a node with <code>node-terminal --listen 0.0.0.0:7022</code>. Its token is in
+          <code>~/.config/node-terminal/node-token</code> on that machine. Nodes use TLS with a
+          self-signed certificate: the first time, open <code>https://node:7022</code> in this
+          browser and accept it (the node prints the fingerprint to compare).
+        </p>
+        <p class="hint keys">
+          <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> new tab ·
+          <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> close tab ·
+          <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>/<kbd>V</kbd> copy/paste ·
+          <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> switch tab ·
+          <kbd>Ctrl</kbd>+<kbd>+</kbd>/<kbd>−</kbd>/<kbd>0</kbd> zoom ·
+          <kbd>Shift</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd> scroll
+        </p>
+        <p class="hint">
+          Drop files on a terminal to upload them into its current directory. If the terminal is
+          running <code>ssh</code>, they go to the remote shell's directory instead (needs
+          <code>lrzsz</code> there).
+        </p>
+      </div>
+    </section>
+
+    <div id="terms" class="terms"></div>
+  </main>
+
+  <script type="module">
+    import init from "./pkg/web_terminal.js";
+    init();
+  </script>
+</body>
+</html>
