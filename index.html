@@ -45,8 +45,10 @@
           </label>
           <label class="row-entry">
             <span>SSH (optional: the node runs <code>ssh</code> with these arguments instead of a shell)</span>
-            <input id="f-ssh" placeholder="-o ServerAliveInterval=15 -L 8080:localhost:80 me@office2" spellcheck="false" autocapitalize="off">
+            <input id="f-ssh" placeholder="-o ServerAliveInterval=15 -L 8080:localhost:80 me@office2" spellcheck="false" autocapitalize="off"
+                   role="combobox" aria-autocomplete="list" aria-controls="f-ssh-history" aria-expanded="false">
           </label>
+          <div id="f-ssh-history" class="ssh-history hidden" role="listbox" aria-label="SSH history"></div>
           <div id="f-ssh-preview" class="ssh-preview hidden" aria-live="polite"></div>
           <label class="row-switch">
             <span class="row-text">
@@ -83,6 +85,13 @@
           <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> switch tab ·
           <kbd>Ctrl</kbd>+<kbd>+</kbd>/<kbd>−</kbd>/<kbd>0</kbd> zoom ·
           <kbd>Shift</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd> scroll
+        </p>
+        <p class="hint" id="shell-history">
+          Shell tabs share one command history (<kbd>↑</kbd>, <kbd>Ctrl</kbd>+<kbd>R</kbd>), kept in
+          this browser for all your nodes: <span id="sh-count">no commands yet</span><span id="sh-actions" class="hidden">
+          (<button type="button" id="sh-download" class="link-btn">Download</button> ·
+          <button type="button" id="sh-clear" class="link-btn">Clear</button>)</span>.
+          A command that starts with a space isn't kept.
         </p>
         <p class="hint">
           Drop files on a terminal to upload them into its current directory. If the terminal is

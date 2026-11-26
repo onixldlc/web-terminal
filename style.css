@@ -388,6 +388,64 @@ h2 { margin: 32px 0 10px; font-size: 15px; font-weight: 700; }
 .ssh-preview .warn { color: var(--warning); }
 .ssh-preview .bad { color: var(--error-fg); }
 
+/* The SSH field's history: every ssh line used before, newest first. */
+.ssh-history {
+  position: relative;
+  max-height: 300px;
+  overflow-y: auto;
+  border-top: 1px solid var(--sep);
+  background: rgba(0, 0, 0, 0.12);
+  font-size: 13px;
+}
+.hist-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px 4px;
+  background: #2a2a2a;
+  color: var(--dim);
+  font-size: 12px;
+}
+.hist-keys { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hist-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 6px 0 16px;
+  cursor: pointer;
+}
+.hist-row:hover { background: var(--flat-hover); }
+.hist-row.selected { background: rgba(53, 132, 228, 0.25); }
+.hist-line {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+}
+.hist-line mark { background: none; color: var(--accent-fg); font-weight: 700; }
+.hist-forget {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  opacity: 0;
+  cursor: pointer;
+}
+.hist-row:hover .hist-forget, .hist-row.selected .hist-forget { opacity: 1; }
+.hist-forget:hover { background: var(--btn-hover); color: var(--error-fg); }
+.hist-more { padding: 6px 16px 8px; color: var(--dim); font-size: 12px; }
+
 /* After AdwSwitchRow. */
 .row-switch {
   display: flex;
@@ -429,6 +487,15 @@ h2 { margin: 32px 0 10px; font-size: 15px; font-weight: 700; }
 .icon-btn.edit:hover { color: var(--fg); }
 .pill.trust { height: 30px; padding: 0 12px; font-size: 13px; }
 .term-banner.retry .msg { font-variant-numeric: tabular-nums; }
+.link-btn {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent-fg);
+  font: inherit;
+  cursor: pointer;
+}
+.link-btn:hover { text-decoration: underline; }
 .form-foot .error { flex: 1; color: var(--error-fg); font-size: 13px; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
